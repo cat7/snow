@@ -1220,6 +1220,57 @@ mod tests {
         assert_eq!(port, Some(47_389));
     }
 
+    /// A modem that answers with no call put through yet doesn't dial: neither its answer
+    /// tone nor V.21 signals are digits
+    #[test]
+    fn answer_signals_are_no_digits() {
+        let mut line = Line::default();
+        line.exchange.ports = 47_387..47_388;
+        let mut t = 0u32;
+        // ANSam, 2100 Hz, for a second
+        for _ in 0..LINE_RATE {
+            line.heard(Line::tone(t, 2100.0, 2100.0) / 2);
+            t += 1;
+        }
+        // V.21 FSK on both channels, 300 bits a second, for two seconds
+        let mut bits = 0x5A3Cu32;
+        let mut phase = [0.0f64; 2];
+        for i in 0..2 * LINE_RATE {
+            if i % (LINE_RATE / 300) == 0 {
+                bits = bits.rotate_left(1) ^ (bits >> 3);
+            }
+            let one = bits & 1 != 0;
+            let f = [
+                if one { 980.0 } else { 1180.0 },
+                if one { 1650.0 } else { 1850.0 },
+            ];
+            let mut v = 0.0;
+            for c in 0..2 {
+                phase[c] += 2.0 * std::f64::consts::PI * f[c] / f64::from(LINE_RATE);
+                v += phase[c].sin() * 4000.0;
+            }
+            line.heard(v as i16);
+        }
+        assert_eq!(line.dtmf.digits, "");
+        assert_eq!(line.state, LineState::DialTone);
+        // The V.21 signals alone, without an answer tone first, are no digits either
+        let mut line = Line::default();
+        line.exchange.ports = 47_387..47_388;
+        for i in 0..2 * LINE_RATE {
+            if i % (LINE_RATE / 300) == 0 {
+                bits = bits.rotate_left(1) ^ (bits >> 3);
+            }
+            let f = if bits & 1 != 0 {
+                [980.0, 1650.0]
+            } else {
+                [1180.0, 1850.0]
+            };
+            let v = Line::tone(i, f[0], f[1]);
+            line.heard(v);
+        }
+        assert_eq!(line.dtmf.digits, "");
+    }
+
     /// Dialling again on a line that still rings starts a new number
     #[test]
     fn dialling_again_while_it_rings() {
