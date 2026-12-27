@@ -155,6 +155,9 @@ pub struct GeoPortAdapter {
     tx_credit: u32,
     #[serde(skip)]
     phase: u32,
+    /// The high byte of the Mac's control word, in a frame being taken
+    #[serde(skip)]
+    tx_ctl: u8,
     /// Where the next byte from the Mac falls in its frame, once the stream's sync is past
     #[serde(skip)]
     tx_pos: Option<u8>,
@@ -643,6 +646,10 @@ impl Drop for Exchange {
 struct Line {
     exchange: Exchange,
     state: LineState,
+    /// The Mac's hook relay, once its control word told
+    off_hook: Option<bool>,
+    /// While it rings: the caller, and the sample of its last call
+    caller: Option<(SocketAddr, bool, u32)>,
     /// Samples since the state began
     t: u32,
     dtmf: Dtmf,
@@ -663,6 +670,8 @@ impl Line {
         Self {
             exchange: Exchange::new(config),
             state: LineState::default(),
+            off_hook: None,
+            caller: None,
             t: 0,
             dtmf: Dtmf::default(),
             sample: 0,
@@ -676,6 +685,10 @@ impl Line {
 enum LineState {
     #[default]
     DialTone,
+    /// On-hook, no call
+    Idle,
+    /// On-hook, a call coming in
+    Ringing,
     /// Digits have come; ringback starts when they stop
     Dialling,
     Ringback,
@@ -687,6 +700,16 @@ enum LineState {
 
 /// Samples a second on the line
 const LINE_RATE: u32 = 8000;
+
+/// The Mac's control word, once every 80 frames: bit 15 marks it, bit 0 is the hook relay
+const CONTROL_WORD: u16 = 0x8000;
+const CONTROL_OFF_HOOK: u16 = 0x0001;
+
+/// The adapter's ring detector is bit 0 of its samples: the ring voltage rectified, pulses at
+/// twice its 20 Hz, which the driver times. It rings 2 s on, 4 s off.
+const RING_PULSE: u32 = LINE_RATE / 40;
+/// A caller calls again every ring; with none for this long, it gave up
+const RING_GIVE_UP: u32 = 9 * LINE_RATE;
 
 impl Line {
     fn tone(t: u32, f1: f64, f2: f64) -> i16 {
@@ -712,7 +735,43 @@ impl Line {
             / 10;
         self.noise = self.noise.wrapping_mul(1_103_515_245).wrapping_add(12345);
         let n = ((((self.noise >> 16) & 0xFFFF) as i32 * (2 * NOISE + 1)) >> 16) - NOISE;
-        v.saturating_add(echo).saturating_add(n as i16)
+        let v = v.saturating_add(echo).saturating_add(n as i16);
+        // Bit 0 is the ring detector
+        let ring = self.state == LineState::Ringing
+            && self.t % (6 * LINE_RATE) < 2 * LINE_RATE
+            && self.t % RING_PULSE < RING_PULSE / 2;
+        (v & !1) | i16::from(ring)
+    }
+
+    /// The Mac's control word
+    fn control(&mut self, word: u16) {
+        if word & CONTROL_WORD == 0 {
+            return;
+        }
+        let off = word & CONTROL_OFF_HOOK != 0;
+        if self.off_hook == Some(off) {
+            return;
+        }
+        self.off_hook = Some(off);
+        if off {
+            if let (LineState::Ringing, Some((from, net, _))) = (self.state, self.caller.take()) {
+                log::info!("GeoPort line: answered the call from {}", from);
+                self.exchange.connect(from, net);
+                self.exchange.send(from, net, MSG_ACCEPT, &[]);
+                self.state = LineState::Connected;
+            } else if self.state == LineState::Idle {
+                self.state = LineState::DialTone;
+                self.dtmf = Dtmf::default();
+                self.t = 0;
+            }
+        } else {
+            // Hung up: a call, or one being dialled
+            self.exchange.hang_up();
+            self.exchange.target = None;
+            self.caller = None;
+            self.state = LineState::Idle;
+            self.t = 0;
+        }
     }
 
     /// What came from the exchange, every datagram's worth of samples
@@ -725,7 +784,19 @@ impl Line {
         self.exchange.poll();
         for sig in std::mem::take(&mut self.exchange.signals) {
             match (sig, self.state) {
-                // Answered when not on a call
+                // Ringing on-hook, till the Mac answers
+                (Signal::Call(from, net), LineState::Idle) => {
+                    log::info!("GeoPort line: a call from {}, ringing", from);
+                    self.state = LineState::Ringing;
+                    self.t = 0;
+                    self.caller = Some((from, net, 0));
+                }
+                (Signal::Call(from, net), LineState::Ringing) => {
+                    if self.caller.is_some_and(|c| c.0 == from) {
+                        self.caller = Some((from, net, self.t));
+                    }
+                }
+                // Off-hook, or a Mac that doesn't tell: put through
                 (Signal::Call(from, net), LineState::DialTone | LineState::Silent) => {
                     log::info!("GeoPort line: a call from {}, put through", from);
                     self.exchange.connect(from, net);
@@ -755,7 +826,18 @@ impl Line {
         self.poll();
         match self.state {
             LineState::Connected => self.exchange.take(),
-            LineState::Silent => 0,
+            LineState::Silent | LineState::Idle => 0,
+            LineState::Ringing => {
+                if self
+                    .caller
+                    .is_none_or(|c| self.t.wrapping_sub(c.2) > RING_GIVE_UP)
+                {
+                    log::info!("GeoPort line: the caller gave up");
+                    self.caller = None;
+                    self.state = LineState::Idle;
+                }
+                0
+            }
             LineState::DialTone => Self::tone(self.t, 350.0, 440.0),
             LineState::Dialling => {
                 // 3 s after the last digit, the far end rings
@@ -814,7 +896,10 @@ impl Line {
                     self.state = LineState::Dialling;
                     self.t = 0;
                 }
-                LineState::Dialling | LineState::Connected => (),
+                LineState::Dialling
+                | LineState::Connected
+                | LineState::Idle
+                | LineState::Ringing => (),
             }
         }
     }
@@ -895,8 +980,8 @@ impl Dtmf {
 }
 
 impl GeoPortAdapter {
-    /// A byte of the stream from the Mac: frames of a 16-bit big-endian sample and two
-    /// control bytes, after a 5A
+    /// A byte of the stream from the Mac: frames of its control word and a sample, both 16-bit
+    /// big-endian, after a 5A
     fn stream_byte(&mut self, val: u8) {
         match self.tx_pos {
             None => {
@@ -906,6 +991,8 @@ impl GeoPortAdapter {
             }
             Some(pos) => {
                 match pos {
+                    0 => self.tx_ctl = val,
+                    1 => self.line.control(u16::from_be_bytes([self.tx_ctl, val])),
                     2 => self.tx_hi = val,
                     3 => self.line.heard(i16::from_be_bytes([self.tx_hi, val])),
                     _ => (),
@@ -1052,8 +1139,8 @@ impl GeoPortAdapter {
                 }
             }
             self.tx_credit = (self.tx_credit + due).min(TX_CREDIT_MAX);
-            // The line: 4-byte frames at 8 kHz, the other channel's sample (silent), then
-            // the line's, 16-bit big-endian
+            // The line: 4-byte frames at 8 kHz, the adapter's status word (all clear), then
+            // the line's sample, 16-bit big-endian
             let room = RX_ROOM.saturating_sub(rx_held + out.len());
             self.rx_pending += due;
             let n = room.min(self.rx_pending as usize);
@@ -1216,6 +1303,93 @@ mod tests {
             pause(i);
         }
         assert_eq!(a.state, LineState::Silent);
+    }
+
+    /// An on-hook line rings, bit 0 of its samples pulsing, and the call is put through when
+    /// the Mac goes off-hook; on-hook again, it hangs up
+    #[test]
+    fn rings_till_answered() {
+        let ports = 47_400..47_402;
+        let mut a = Line::default();
+        let mut b = Line::default();
+        a.exchange.ports = ports.clone();
+        b.exchange.ports = ports;
+        b.control(CONTROL_WORD);
+        assert_eq!(b.state, LineState::Idle);
+        b.next_clean();
+        a.state = LineState::Dialling;
+        a.dtmf.since_digit = 4 * LINE_RATE;
+        let pause = |i: u32| {
+            if (i as usize).is_multiple_of(DATAGRAM_SAMPLES) {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+        };
+        let mut pulses = 0;
+        let mut last = 0;
+        for i in 0..LINE_RATE {
+            a.next_clean();
+            let bit = b.next() & 1;
+            if bit == 1 && last == 0 {
+                pulses += 1;
+            }
+            last = bit;
+            pause(i);
+        }
+        assert_eq!(
+            (a.state, b.state),
+            (LineState::Ringback, LineState::Ringing)
+        );
+        // 40 a second, in the ring's first second
+        assert!((35..=41).contains(&pulses), "{pulses}");
+        // Off-hook: answered
+        b.control(CONTROL_WORD | CONTROL_OFF_HOOK);
+        for i in 0..LINE_RATE / 2 {
+            a.next_clean();
+            b.next_clean();
+            pause(i);
+        }
+        assert_eq!(
+            (a.state, b.state),
+            (LineState::Connected, LineState::Connected)
+        );
+        // No ring bit on a call
+        assert!((0..800).all(|_| b.next() & 1 == 0));
+        // On-hook: hung up
+        b.control(CONTROL_WORD);
+        for i in 0..LINE_RATE / 10 {
+            a.next_clean();
+            b.next_clean();
+            pause(i);
+        }
+        assert_eq!((a.state, b.state), (LineState::Silent, LineState::Idle));
+    }
+
+    /// A call that rings stops ringing when its caller gives up
+    #[test]
+    fn ringing_stops_when_the_caller_gives_up() {
+        let ports = 47_402..47_404;
+        let mut a = Line::default();
+        let mut b = Line::default();
+        a.exchange.ports = ports.clone();
+        b.exchange.ports = ports;
+        b.control(CONTROL_WORD);
+        b.next_clean();
+        a.state = LineState::Dialling;
+        a.dtmf.since_digit = 4 * LINE_RATE;
+        for i in 0..LINE_RATE / 2 {
+            a.next_clean();
+            b.next_clean();
+            if (i as usize).is_multiple_of(DATAGRAM_SAMPLES) {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+        }
+        assert_eq!(b.state, LineState::Ringing);
+        // A hangs up while it rings, its calls stop
+        a.control(CONTROL_WORD);
+        for _ in 0..10 * LINE_RATE {
+            b.next_clean();
+        }
+        assert_eq!(b.state, LineState::Idle);
     }
 
     /// A listen port set while the modem's stream runs is taken at once
