@@ -425,6 +425,17 @@ impl Exchange {
         }
     }
 
+    /// Whether datagrams from there are this line's own
+    fn own_address(&self, from: SocketAddr) -> bool {
+        from.ip().is_loopback()
+            && [&self.socket, &self.net].into_iter().any(|s| {
+                s.as_ref()
+                    .and_then(|s| s.as_ref())
+                    .and_then(|s| s.local_addr().ok())
+                    .is_some_and(|a| a.port() == from.port())
+            })
+    }
+
     /// Whether a call may come from there: this computer, or an address of the book
     fn admits(&self, from: SocketAddr) -> bool {
         from.ip().is_loopback()
@@ -488,6 +499,8 @@ impl Exchange {
         }
         let from_peer = self.peer == Some(from);
         match msg[4] {
+            // Its own call, to the port it takes calls on
+            MSG_CALL if self.own_address(from) => (),
             MSG_CALL if self.admits(from) => self.signals.push(Signal::Call(from, net)),
             MSG_CALL => log::info!("GeoPort line: a call from {}, not in the phone book", from),
             MSG_ACCEPT if self.expects(from, net) || from_peer => {
@@ -759,9 +772,20 @@ impl Line {
         }
         if let Some(d) = self.dtmf.feed(v) {
             log::debug!("GeoPort line: digit {}", d);
-            if self.state == LineState::DialTone {
-                self.state = LineState::Dialling;
-                self.t = 0;
+            match self.state {
+                LineState::DialTone => {
+                    self.state = LineState::Dialling;
+                    self.t = 0;
+                }
+                // Dialling again while it rings, or after the far end hung up, without the
+                // modem letting go of the line: a new number
+                LineState::Ringback | LineState::Silent => {
+                    self.dtmf.digits = d.to_string();
+                    self.exchange.target = None;
+                    self.state = LineState::Dialling;
+                    self.t = 0;
+                }
+                LineState::Dialling | LineState::Connected => (),
             }
         }
     }
@@ -1163,6 +1187,68 @@ mod tests {
             pause(i);
         }
         assert_eq!(a.state, LineState::Silent);
+    }
+
+    /// A listen port set while the modem's stream runs is taken at once
+    #[test]
+    fn listen_port_set_while_streaming() {
+        let mut pod = GeoPortAdapter::default();
+        pod.line.exchange.ports = 47_384..47_385;
+        pod.dtr(true);
+        pod.tx(0xA5, 0);
+        assert!(pod.streaming());
+        pod.line.exchange.ports = 47_384..47_385;
+        for i in 1..=100 {
+            pod.tick(i * FREQ / 1000, FREQ, 0);
+        }
+        assert!(pod.line.exchange.net.is_none());
+        pod.set_line_config(LineConfig {
+            listen_port: Some(47_389),
+            book: vec![],
+        });
+        for i in 101..=200 {
+            pod.tick(i * FREQ / 1000, FREQ, 0);
+        }
+        let port = pod
+            .line
+            .exchange
+            .net
+            .as_ref()
+            .and_then(|s| s.as_ref())
+            .and_then(|s| s.local_addr().ok())
+            .map(|a| a.port());
+        assert_eq!(port, Some(47_389));
+    }
+
+    /// Dialling again on a line that still rings starts a new number
+    #[test]
+    fn dialling_again_while_it_rings() {
+        let mut line = Line::default();
+        line.exchange.ports = 47_386..47_387;
+        let mut t = 0;
+        let mut dial = |line: &mut Line, digits: &str| {
+            for d in digits.chars() {
+                let (r, c) = (0..16)
+                    .map(|i| (i / 4, i % 4))
+                    .find(|&(r, c)| Dtmf::KEYS[r][c] == d)
+                    .unwrap();
+                for _ in 0..800 {
+                    line.heard(Line::tone(t, Dtmf::LOW[r], Dtmf::HIGH[c]));
+                    t += 1;
+                }
+                for _ in 0..800 {
+                    line.heard(0);
+                    t += 1;
+                }
+            }
+        };
+        dial(&mut line, "123");
+        line.dtmf.since_digit = 4 * LINE_RATE;
+        line.next_clean();
+        assert_eq!(line.state, LineState::Ringback);
+        dial(&mut line, "456");
+        assert_eq!(line.state, LineState::Dialling);
+        assert_eq!(line.dtmf.digits, "456");
     }
 
     /// Calls from other computers get through from the book's addresses only
