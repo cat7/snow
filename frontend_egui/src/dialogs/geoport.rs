@@ -4,8 +4,8 @@
 use eframe::egui;
 use snow_core::mac::geoport::{LineConfig, PhoneBookEntry};
 
-/// The port suggested for taking calls: the first of the exchange's on this computer
-const DEFAULT_LISTEN_PORT: u16 = 47_360;
+/// The port suggested for taking calls, past the exchange's ports on this computer
+const DEFAULT_LISTEN_PORT: u16 = 47_380;
 
 #[derive(Default)]
 pub struct GeoPortLineDialog {
@@ -54,6 +54,13 @@ impl GeoPortLineDialog {
                 number: number.to_string(),
                 address: address.to_string(),
             });
+        }
+        if self.listen && LineConfig::EXCHANGE_PORTS.contains(&self.listen_port) {
+            return Err(format!(
+                "Ports {} to {} are the exchange's on this computer: take calls on another one",
+                LineConfig::EXCHANGE_PORTS.start,
+                LineConfig::EXCHANGE_PORTS.end - 1
+            ));
         }
         Ok(LineConfig {
             listen_port: self.listen.then_some(self.listen_port),

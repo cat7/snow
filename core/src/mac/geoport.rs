@@ -44,6 +44,9 @@ pub struct LineConfig {
 }
 
 impl LineConfig {
+    /// The ports of the exchange on this computer, which a listen port must keep out of
+    pub const EXCHANGE_PORTS: std::ops::Range<u16> = EXCHANGE_PORTS;
+
     /// What of a number a modem dials: its digits, *, # and A to D
     pub fn dialled(number: &str) -> String {
         number
@@ -311,7 +314,18 @@ impl Exchange {
 
     /// The socket for other computers: on the listen port, or any port to call out from
     fn net_socket(&mut self) -> Option<&UdpSocket> {
-        let port = self.config.listen_port;
+        // A port of the exchange is another line's on this computer
+        let port = self
+            .config
+            .listen_port
+            .filter(|p| !EXCHANGE_PORTS.contains(p));
+        if self.config.listen_port.is_some() && port.is_none() && self.net.is_none() {
+            log::warn!(
+                "GeoPort line: UDP port {} is the exchange's: calls from other computers can't \
+                 come in",
+                self.config.listen_port.unwrap_or(0)
+            );
+        }
         self.net
             .get_or_insert_with(|| {
                 let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port.unwrap_or(0)));
