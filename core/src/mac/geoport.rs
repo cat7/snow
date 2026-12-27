@@ -205,12 +205,17 @@ const EXCHANGE_PORTS: std::ops::Range<u16> = 47_360..47_376;
 const DATAGRAM_SAMPLES: usize = 40;
 
 /// The datagrams between lines: a magic, a kind, and for audio a sequence number (32-bit LE) and
-/// the samples, 16-bit LE
+/// the samples, 16-bit LE: the datagram's own, then those of the REDUNDANCY datagrams before it
 const MAGIC: [u8; 4] = *b"SnwL";
 const MSG_CALL: u8 = 1;
 const MSG_ACCEPT: u8 = 2;
 const MSG_AUDIO: u8 = 3;
 const MSG_HANGUP: u8 = 4;
+
+/// Datagrams before it whose samples a datagram carries too: up to this many lost in a row are
+/// made up from the next, as a modem barely copes with a gap. Sent and taken by every line, it
+/// costs three times the audio's bandwidth, about 0.45 Mbit/s each way with the headers.
+const REDUNDANCY: usize = 2;
 
 /// The most samples a gap of lost datagrams is filled with; a longer one is the far end that
 /// stopped, which the line waits for
@@ -247,6 +252,8 @@ struct Exchange {
     primed: bool,
     /// Samples for the far end, sent a datagram at a time
     outbox: Vec<i16>,
+    /// The samples of the last datagrams sent, the latest first, to send again with the next
+    sent: std::collections::VecDeque<Vec<i16>>,
     tx_seq: u32,
     /// The far end's next datagram
     rx_seq: Option<u32>,
@@ -276,6 +283,7 @@ impl Exchange {
             inbox: std::collections::VecDeque::new(),
             primed: false,
             outbox: Vec::new(),
+            sent: std::collections::VecDeque::new(),
             tx_seq: 0,
             rx_seq: None,
             lost: 0,
@@ -454,6 +462,7 @@ impl Exchange {
         self.inbox.clear();
         self.primed = false;
         self.outbox.clear();
+        self.sent.clear();
         self.tx_seq = 0;
         self.rx_seq = None;
         self.lost = 0;
@@ -515,25 +524,42 @@ impl Exchange {
             }
             MSG_AUDIO if from_peer && msg.len() >= 9 => {
                 let seq = u32::from_le_bytes([msg[5], msg[6], msg[7], msg[8]]);
+                let samples: Vec<i16> = msg[9..]
+                    .chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                    .collect();
+                // The datagram's own samples, then those of the ones before it
+                let block = |back: usize| {
+                    samples.get(back * DATAGRAM_SAMPLES..(back + 1) * DATAGRAM_SAMPLES)
+                };
+                let Some(own) = block(0) else {
+                    return;
+                };
                 if let Some(next) = self.rx_seq {
                     let ahead = seq.wrapping_sub(next);
                     if ahead >= 1 << 31 {
                         // Late, its place already filled
                         return;
                     }
-                    if ahead > 0 {
-                        // Lost on the way: the line goes on, silent where they were
-                        self.lost += u64::from(ahead);
-                        let fill = (ahead as usize * DATAGRAM_SAMPLES).min(LOST_FILL_MAX);
-                        self.inbox.extend(std::iter::repeat_n(0, fill));
+                    // Those that didn't come: from this one if it carries them, or else
+                    // silence, which the line goes on with
+                    let missing = ahead as usize;
+                    let mut silent = 0;
+                    for back in (1..=missing).rev() {
+                        match block(back) {
+                            Some(b) => self.inbox.extend(b.iter().copied()),
+                            None => {
+                                silent += 1;
+                                if silent * DATAGRAM_SAMPLES <= LOST_FILL_MAX {
+                                    self.inbox.extend(std::iter::repeat_n(0, DATAGRAM_SAMPLES));
+                                }
+                            }
+                        }
                     }
+                    self.lost += silent as u64;
                 }
                 self.rx_seq = Some(seq.wrapping_add(1));
-                self.inbox.extend(
-                    msg[9..]
-                        .chunks_exact(2)
-                        .map(|b| i16::from_le_bytes([b[0], b[1]])),
-                );
+                self.inbox.extend(own.iter().copied());
                 if self.inbox.len() > LINE_INBOX_MAX {
                     log::warn!(
                         "GeoPort line: {} samples from the far end dropped",
@@ -555,11 +581,14 @@ impl Exchange {
         };
         self.outbox.push(v);
         if self.outbox.len() >= DATAGRAM_SAMPLES {
-            let mut payload = Vec::with_capacity(4 + 2 * DATAGRAM_SAMPLES);
+            let own = std::mem::take(&mut self.outbox);
+            let mut payload = Vec::with_capacity(4 + 2 * DATAGRAM_SAMPLES * (1 + REDUNDANCY));
             payload.extend_from_slice(&self.tx_seq.to_le_bytes());
-            for v in self.outbox.drain(..) {
+            for v in std::iter::once(&own).chain(&self.sent).flatten() {
                 payload.extend_from_slice(&v.to_le_bytes());
             }
+            self.sent.push_front(own);
+            self.sent.truncate(REDUNDANCY);
             self.tx_seq = self.tx_seq.wrapping_add(1);
             let net = self.peer_net;
             self.send(peer, net, MSG_AUDIO, &payload);
@@ -1355,6 +1384,47 @@ mod tests {
         // Audio from anywhere else is no part of the call
         ex.datagram(&audio(4, 9), "192.0.2.8:47360".parse().unwrap(), true);
         assert_eq!(ex.inbox.len(), 4 * DATAGRAM_SAMPLES);
+    }
+
+    /// A datagram carries the samples of the two before it: two lost in a row are made up
+    /// from the next, exactly
+    #[test]
+    fn lost_datagrams_made_up_from_the_next() {
+        let peer: SocketAddr = "192.0.2.7:47360".parse().unwrap();
+        let mut tx = Exchange::default();
+        tx.connect(peer, true);
+        // What `put` would send: catch the payloads instead
+        let mut sent = vec![];
+        for d in 0..6i16 {
+            for _ in 0..DATAGRAM_SAMPLES {
+                tx.outbox.push(d * 100);
+            }
+            let own = std::mem::take(&mut tx.outbox);
+            let mut msg = MAGIC.to_vec();
+            msg.push(MSG_AUDIO);
+            msg.extend_from_slice(&tx.tx_seq.to_le_bytes());
+            for v in std::iter::once(&own).chain(&tx.sent).flatten() {
+                msg.extend_from_slice(&v.to_le_bytes());
+            }
+            tx.sent.push_front(own);
+            tx.sent.truncate(REDUNDANCY);
+            tx.tx_seq += 1;
+            sent.push(msg);
+        }
+        let mut rx = Exchange::default();
+        rx.connect(peer, true);
+        // 2 and 3 are lost
+        for (i, msg) in sent.iter().enumerate() {
+            if i != 2 && i != 3 {
+                rx.datagram(msg, peer, true);
+            }
+        }
+        assert_eq!(rx.lost, 0);
+        let got: Vec<i16> = rx.inbox.iter().copied().collect();
+        let want: Vec<i16> = (0..6i16)
+            .flat_map(|d| std::iter::repeat_n(d * 100, DATAGRAM_SAMPLES))
+            .collect();
+        assert_eq!(got, want);
     }
 
     #[test]
