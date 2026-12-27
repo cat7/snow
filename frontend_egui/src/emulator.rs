@@ -1630,6 +1630,13 @@ impl EmulatorState {
         }
     }
 
+    /// How the GeoPort adapter's phone line reaches Snows on other computers
+    pub fn set_geoport_line(&self, config: snow_core::mac::geoport::LineConfig) {
+        if let Some(ref sender) = self.cmdsender {
+            let _ = sender.send(EmulatorCommand::SetGeoPortLine(config));
+        }
+    }
+
     pub fn disable_serial_bridge(&self, ch: SccCh) -> Result<()> {
         let Some(ref sender) = self.cmdsender else {
             return Ok(());

@@ -425,6 +425,11 @@ impl Quadra840AvBus {
         self.dsp.set_pins(if on { GEOPORT_BIO } else { 0 });
     }
 
+    /// How the GeoPort adapter's line reaches other computers: see `mac::geoport::LineConfig`
+    pub fn set_geoport_line(&mut self, config: crate::mac::geoport::LineConfig) {
+        self.scc.set_geoport_line(config);
+    }
+
     /// Where the video input's picture comes from: see `Civic::set_video_input()`
     pub fn set_video_input(
         &mut self,
@@ -999,7 +1004,9 @@ impl Bus<Address, Byte> for Quadra840AvBus {
         self.psc.reset();
         // A GeoPort adapter stays plugged in
         let geoport = self.scc.geoport();
+        let line = self.scc.geoport_line().clone();
         self.scc = Scc::new(SCC_RTXC_FREQUENCY);
+        self.scc.set_geoport_line(line);
         self.scc.set_geoport(geoport);
         self.civic.reset();
         self.nubus.reset();

@@ -155,6 +155,8 @@ pub enum EmulatorCommand {
     /// Plugs a GeoPort Telecom Adapter into the modem port, or unplugs it. Only the Quadra
     /// 840AV has the GeoPort hardware it needs; other machines ignore it.
     SetGeoPort(bool),
+    /// How the GeoPort adapter's phone line reaches the lines of emulators on other computers
+    SetGeoPortLine(crate::mac::geoport::LineConfig),
 }
 
 /// Emulator speed tweak

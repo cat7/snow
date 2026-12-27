@@ -256,6 +256,7 @@ pub struct SnowGui {
     create_disk_dialog: DiskImageDialog,
     #[cfg(feature = "ethernet_nat")]
     nat_dialog: crate::dialogs::nat::NatDialog,
+    geoport_line_dialog: crate::dialogs::geoport::GeoPortLineDialog,
     /// The host's DNS server, and when it was looked up (see `host_dns()`)
     #[cfg(feature = "ethernet_nat")]
     host_dns: (Option<std::time::Instant>, Option<std::net::IpAddr>),
@@ -515,6 +516,7 @@ impl SnowGui {
             create_disk_dialog: Default::default(),
             #[cfg(feature = "ethernet_nat")]
             nat_dialog: Default::default(),
+            geoport_line_dialog: Default::default(),
             #[cfg(feature = "ethernet_nat")]
             host_dns: (None, None),
             model_dialog: Default::default(),
@@ -1074,12 +1076,23 @@ impl SnowGui {
                                 .checkbox(&mut self.workspace.geoport, "GeoPort Telecom Adapter")
                                 .on_hover_text(
                                     "An adapter for Apple's GeoPort software (Express Modem). \
-                                     It is found and its modem starts, but no phone line is \
-                                     behind it.",
+                                     Its phone line calls the Snows on this computer, and those \
+                                     in its phone book on others.",
                                 )
                                 .changed()
                         {
                             self.emu.set_geoport(self.workspace.geoport);
+                        }
+                        if self.emu.get_model() == Some(MacModel::Quadra840AV)
+                            && ui
+                                .add_enabled(
+                                    self.workspace.geoport,
+                                    egui::Button::new("GeoPort phone line..."),
+                                )
+                                .clicked()
+                        {
+                            self.geoport_line_dialog.open(&self.workspace.geoport_line);
+                            ui.close_kind(egui::UiKind::Menu);
                         }
                         ui.separator();
                         self.draw_serial_bridge_menu(ui, SccCh::A);
@@ -3473,6 +3486,8 @@ impl SnowGui {
     #[cfg_attr(not(feature = "afp_server"), allow(clippy::needless_pass_by_ref_mut))]
     fn apply_workspace_bridges(&mut self) {
         if self.workspace.geoport {
+            self.emu
+                .set_geoport_line(self.workspace.geoport_line.clone());
             self.emu.set_geoport(true);
         }
         // Bridges given on the command line take precedence over the workspace
@@ -4431,6 +4446,12 @@ impl eframe::App for SnowGui {
             }
         }
 
+        self.geoport_line_dialog.update(ctx);
+        self.ui_active &= !self.geoport_line_dialog.is_open();
+        if let Some(config) = self.geoport_line_dialog.take_result() {
+            self.emu.set_geoport_line(config.clone());
+            self.workspace.geoport_line = config;
+        }
         // The network of the NAT gateway
         #[cfg(feature = "ethernet_nat")]
         {

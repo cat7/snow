@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use super::geoport::GeoPortAdapter;
+use super::geoport::{GeoPortAdapter, LineConfig};
 use crate::{
     bus::{Address, BusMember},
     tickable::Ticks,
@@ -338,6 +338,9 @@ pub struct Scc {
     /// A GeoPort Telecom Adapter on channel A
     #[serde(default)]
     geoport: Option<GeoPortAdapter>,
+    /// How its line reaches other computers, from the frontend
+    #[serde(skip)]
+    geoport_line: LineConfig,
 }
 
 impl Scc {
@@ -1089,8 +1092,20 @@ impl Scc {
     /// Connects a GeoPort Telecom Adapter to channel A, or takes it away
     pub fn set_geoport(&mut self, on: bool) {
         if on != self.geoport.is_some() {
-            self.geoport = on.then(GeoPortAdapter::default);
+            self.geoport = on.then(|| GeoPortAdapter::with_line(self.geoport_line.clone()));
         }
+    }
+
+    /// How the GeoPort adapter's line reaches other computers, now and once one is plugged in
+    pub fn set_geoport_line(&mut self, config: LineConfig) {
+        if let Some(pod) = &mut self.geoport {
+            pod.set_line_config(config.clone());
+        }
+        self.geoport_line = config;
+    }
+
+    pub fn geoport_line(&self) -> &LineConfig {
+        &self.geoport_line
     }
 
     pub fn geoport(&self) -> bool {

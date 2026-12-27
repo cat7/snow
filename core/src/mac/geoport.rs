@@ -3,7 +3,7 @@
 //! The adapter (the "pod") is a phone line interface whose modem is software: Apple's GeoPort
 //! drivers stream the line's samples through the SCC, and on the Quadra 840AV the DSP3210 does
 //! the modem's work. Emulated here is what the drivers need to find the adapter and start its
-//! stream; there is no phone line behind it, so the line is silent.
+//! stream, and a phone line behind it.
 //!
 //! - DTR rising wakes the adapter, which answers with its ID packet: sync A5 5A, the ID 0001 (the
 //!   original adapter), a second word whose low byte the adapter handler takes as a mode (2 to
@@ -12,10 +12,107 @@
 //! - A5 from the Mac, while the adapter is awake, starts the stream. The adapter clocks it, both
 //!   ways, at 19200 bytes a second; DTR falling ends it.
 //! - The adapter tells the 840AV it is there on the DSP's BIO3 pin (see `DspPort::set_pins()`).
+//!
+//! The phone line behind it reaches the lines of other emulators: those on this computer
+//! through a small exchange on 127.0.0.1, and those on other computers through a phone book that
+//! gives a number dialled the address of a line, which may take calls on a UDP port of its own
+//! (see `LineConfig`).
+
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
 use crate::tickable::Ticks;
+
+/// A number in the phone book of a GeoPort line: dialled, it calls the line at `address`, a host
+/// name or IPv4 address and a UDP port, such as `example.org:47360`
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneBookEntry {
+    pub number: String,
+    pub address: String,
+}
+
+/// How a GeoPort line reaches the lines of emulators on other computers. Numbers not in the book
+/// ring the lines on this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineConfig {
+    /// The UDP port the line takes calls from other computers on, on all of this computer's
+    /// network interfaces, from the book's addresses only. None: it only calls out.
+    pub listen_port: Option<u16>,
+    pub book: Vec<PhoneBookEntry>,
+}
+
+impl LineConfig {
+    /// What of a number a modem dials: its digits, *, # and A to D
+    pub fn dialled(number: &str) -> String {
+        number
+            .chars()
+            .filter(|c| c.is_ascii_digit() || matches!(c, '*' | '#' | 'A'..='D'))
+            .collect()
+    }
+
+    /// The book's entry for what the modem dialled
+    pub fn lookup(&self, dialled: &str) -> Option<&PhoneBookEntry> {
+        let dialled = Self::dialled(dialled);
+        if dialled.is_empty() {
+            return None;
+        }
+        self.book
+            .iter()
+            .find(|e| Self::dialled(&e.number) == dialled)
+    }
+
+    /// Why an address can't be one: it needs a host and a port
+    pub fn check_address(address: &str) -> Result<(), String> {
+        let (host, port) = address.trim().rsplit_once(':').ok_or_else(|| {
+            "an address is a host and a port, such as example.org:47360".to_string()
+        })?;
+        if host.is_empty() {
+            return Err("the address has no host".to_string());
+        }
+        port.parse::<u16>()
+            .ok()
+            .filter(|&p| p != 0)
+            .map(|_| ())
+            .ok_or_else(|| format!("{port} is no UDP port"))
+    }
+}
+
+/// The IPv4 addresses of a host and port; the lines' network socket is IPv4
+fn resolve(address: &str) -> Vec<SocketAddr> {
+    match address.trim().to_socket_addrs() {
+        Ok(addrs) => addrs.filter(SocketAddr::is_ipv4).collect(),
+        Err(e) => {
+            log::warn!("GeoPort line: {} not found: {}", address, e);
+            vec![]
+        }
+    }
+}
+
+/// The book's addresses as found, by the digits of their number. Looking up a host name may take
+/// a while, so it is done on a thread of its own.
+type Resolved = Arc<Mutex<Vec<(String, Vec<SocketAddr>)>>>;
+
+fn resolve_book(config: &LineConfig) -> Resolved {
+    let resolved: Resolved = Arc::default();
+    if config.book.is_empty() {
+        return resolved;
+    }
+    let book = config.book.clone();
+    let out = resolved.clone();
+    let _ = std::thread::Builder::new()
+        .name("GeoPort phone book".into())
+        .spawn(move || {
+            for e in book {
+                let addrs = resolve(&e.address);
+                out.lock()
+                    .unwrap()
+                    .push((LineConfig::dialled(&e.number), addrs));
+            }
+        });
+    resolved
+}
 
 /// The ID packet, for the original adapter
 const ID_PACKET: [u8; 7] = {
@@ -75,6 +172,9 @@ pub struct GeoPortAdapter {
     /// Bytes due that the receiver had no room for yet
     #[serde(skip)]
     rx_pending: u32,
+    /// How the line reaches other computers, from the frontend
+    #[serde(skip)]
+    line_config: LineConfig,
 }
 
 /// Bytes of the stream in a sound frame, each way: 80 frames of 4 bytes
@@ -93,67 +193,111 @@ const LINE_DELAY: usize = 960;
 const LINE_INBOX_MAX: usize = 4000;
 
 /// The UDP ports on 127.0.0.1 the lines listen on, each taking the first one free: a line that
-/// has dialled calls the others, and the first that isn't on a call answers. Any number dialled
-/// reaches another emulator on this computer whose modem is listening.
+/// has dialled a number not in its phone book calls the others, and the first that isn't on a
+/// call answers. So any such number reaches another emulator on this computer whose modem is
+/// listening.
 const EXCHANGE_PORTS: std::ops::Range<u16> = 47_360..47_376;
 
 /// Samples of audio in a datagram, 5 ms
 const DATAGRAM_SAMPLES: usize = 40;
 
-/// The datagrams between lines: a magic, a kind, and for audio the samples, 16-bit LE
+/// The datagrams between lines: a magic, a kind, and for audio a sequence number (32-bit LE) and
+/// the samples, 16-bit LE
 const MAGIC: [u8; 4] = *b"SnwL";
 const MSG_CALL: u8 = 1;
 const MSG_ACCEPT: u8 = 2;
 const MSG_AUDIO: u8 = 3;
 const MSG_HANGUP: u8 = 4;
 
+/// The most samples a gap of lost datagrams is filled with; a longer one is the far end that
+/// stopped, which the line waits for
+const LOST_FILL_MAX: usize = 50 * DATAGRAM_SAMPLES;
+
 /// What a line heard from the exchange
 #[derive(Debug, PartialEq, Eq)]
 enum Signal {
-    Call(std::net::SocketAddr),
-    Accept(std::net::SocketAddr),
+    /// From there, through the network socket if true
+    Call(SocketAddr, bool),
+    Accept(SocketAddr, bool),
     Hangup,
 }
 
-/// A line's connection to the other lines
+/// A line's connection to the other lines: a socket on 127.0.0.1 for those on this computer, and
+/// one on all interfaces for those elsewhere, bound on the listen port, or on any port once the
+/// line calls out
 #[derive(Debug)]
 struct Exchange {
     ports: std::ops::Range<u16>,
     /// Bound once the line is in use; None after a failed try
-    socket: Option<Option<std::net::UdpSocket>>,
-    peer: Option<std::net::SocketAddr>,
+    socket: Option<Option<UdpSocket>>,
+    net: Option<Option<UdpSocket>>,
+    config: LineConfig,
+    resolved: Resolved,
+    peer: Option<SocketAddr>,
+    /// The far end of a call is reached through `net`
+    peer_net: bool,
+    /// The addresses of the book's number being called, while it rings
+    target: Option<Vec<SocketAddr>>,
     /// Samples from the far end
     inbox: std::collections::VecDeque<i16>,
     /// The inbox has filled to its delay: samples are taken from it
     primed: bool,
     /// Samples for the far end, sent a datagram at a time
     outbox: Vec<i16>,
+    tx_seq: u32,
+    /// The far end's next datagram
+    rx_seq: Option<u32>,
+    /// Datagrams of the call that never came
+    lost: u64,
     /// What came in besides audio, for the line
     signals: Vec<Signal>,
 }
 
 impl Default for Exchange {
     fn default() -> Self {
-        Self {
-            ports: EXCHANGE_PORTS,
-            socket: None,
-            peer: None,
-            inbox: std::collections::VecDeque::new(),
-            primed: false,
-            outbox: Vec::new(),
-            signals: Vec::new(),
-        }
+        Self::new(LineConfig::default())
     }
 }
 
 impl Exchange {
-    fn socket(&mut self) -> Option<&std::net::UdpSocket> {
+    fn new(config: LineConfig) -> Self {
+        Self {
+            ports: EXCHANGE_PORTS,
+            socket: None,
+            net: None,
+            resolved: resolve_book(&config),
+            config,
+            peer: None,
+            peer_net: false,
+            target: None,
+            inbox: std::collections::VecDeque::new(),
+            primed: false,
+            outbox: Vec::new(),
+            tx_seq: 0,
+            rx_seq: None,
+            lost: 0,
+            signals: Vec::new(),
+        }
+    }
+
+    /// New settings: the book applies to the next call, a new listen port at once unless a
+    /// call goes through the network socket
+    fn set_config(&mut self, config: LineConfig) {
+        if config.listen_port != self.config.listen_port && !(self.peer.is_some() && self.peer_net)
+        {
+            self.net = None;
+        }
+        self.resolved = resolve_book(&config);
+        self.config = config;
+    }
+
+    fn socket(&mut self) -> Option<&UdpSocket> {
         let ports = self.ports.clone();
         self.socket
             .get_or_insert_with(|| {
-                let s = ports.into_iter().find_map(|p| {
-                    std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, p)).ok()
-                });
+                let s = ports
+                    .into_iter()
+                    .find_map(|p| UdpSocket::bind((Ipv4Addr::LOCALHOST, p)).ok());
                 match &s {
                     Some(s) if s.set_nonblocking(true).is_ok() => {
                         log::info!("GeoPort line: on the exchange at {:?}", s.local_addr());
@@ -165,81 +309,215 @@ impl Exchange {
             .as_ref()
     }
 
-    fn send(&mut self, to: std::net::SocketAddr, kind: u8, samples: &[i16]) {
-        let Some(sock) = self.socket() else {
+    /// The socket for other computers: on the listen port, or any port to call out from
+    fn net_socket(&mut self) -> Option<&UdpSocket> {
+        let port = self.config.listen_port;
+        self.net
+            .get_or_insert_with(|| {
+                let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port.unwrap_or(0)));
+                match s {
+                    Ok(s) if s.set_nonblocking(true).is_ok() => {
+                        if port.is_some() {
+                            log::info!(
+                                "GeoPort line: takes calls from the phone book's addresses on \
+                                 {:?}",
+                                s.local_addr()
+                            );
+                        }
+                        Some(s)
+                    }
+                    Ok(_) => None,
+                    Err(e) => {
+                        log::warn!(
+                            "GeoPort line: can't take calls on UDP port {}: {}",
+                            port.unwrap_or(0),
+                            e
+                        );
+                        None
+                    }
+                }
+            })
+            .as_ref()
+    }
+
+    /// On the exchange, and on the listen port if there is one, to be called
+    fn open(&mut self) {
+        self.socket();
+        if self.config.listen_port.is_some() {
+            self.net_socket();
+        }
+    }
+
+    fn send(&mut self, to: SocketAddr, net: bool, kind: u8, payload: &[u8]) {
+        let sock = if net {
+            self.net_socket()
+        } else {
+            self.socket()
+        };
+        let Some(sock) = sock else {
             return;
         };
-        let mut msg = Vec::with_capacity(5 + 2 * samples.len());
+        let mut msg = Vec::with_capacity(5 + payload.len());
         msg.extend_from_slice(&MAGIC);
         msg.push(kind);
-        for v in samples {
-            msg.extend_from_slice(&v.to_le_bytes());
-        }
+        msg.extend_from_slice(payload);
         let _ = sock.send_to(&msg, to);
     }
 
-    /// Calls every other line
-    fn call(&mut self) {
+    /// The addresses of a number in the book, as found
+    fn addresses(&self, entry: &PhoneBookEntry) -> Vec<SocketAddr> {
+        let digits = LineConfig::dialled(&entry.number);
+        let found = self
+            .resolved
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(d, _)| *d == digits)
+            .map(|(_, a)| a.clone());
+        // Not looked up yet: now
+        found.unwrap_or_else(|| resolve(&entry.address))
+    }
+
+    /// Calls the number dialled: the book's line for it, or else every other line on this
+    /// computer
+    fn call(&mut self, dialled: &str) {
+        if let Some(entry) = self.config.lookup(dialled).cloned() {
+            let addrs = self.addresses(&entry);
+            if addrs.is_empty() {
+                log::warn!("GeoPort line: no address for {}", entry.address);
+            }
+            for &to in &addrs {
+                self.send(to, true, MSG_CALL, &[]);
+            }
+            self.target = Some(addrs);
+            return;
+        }
+        self.target = None;
         let Some(me) = self.socket().and_then(|s| s.local_addr().ok()) else {
             return;
         };
         for p in self.ports.clone() {
             if p != me.port() {
-                self.send((std::net::Ipv4Addr::LOCALHOST, p).into(), MSG_CALL, &[]);
+                self.send((Ipv4Addr::LOCALHOST, p).into(), false, MSG_CALL, &[]);
             }
         }
     }
 
-    fn connect(&mut self, peer: std::net::SocketAddr) {
+    /// Whether a line that answers is the one called
+    fn expects(&self, from: SocketAddr, net: bool) -> bool {
+        match &self.target {
+            Some(addrs) => net && addrs.iter().any(|a| a.ip() == from.ip()),
+            None => from.ip().is_loopback(),
+        }
+    }
+
+    /// Whether a call may come from there: this computer, or an address of the book
+    fn admits(&self, from: SocketAddr) -> bool {
+        from.ip().is_loopback()
+            || self
+                .resolved
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, addrs)| addrs.iter().any(|a| a.ip() == from.ip()))
+    }
+
+    fn connect(&mut self, peer: SocketAddr, net: bool) {
         self.peer = Some(peer);
+        self.peer_net = net;
+        self.target = None;
         self.inbox.clear();
         self.primed = false;
         self.outbox.clear();
+        self.tx_seq = 0;
+        self.rx_seq = None;
+        self.lost = 0;
     }
 
     fn hang_up(&mut self) {
         if let Some(peer) = self.peer.take() {
-            self.send(peer, MSG_HANGUP, &[]);
+            let net = self.peer_net;
+            self.send(peer, net, MSG_HANGUP, &[]);
+            self.call_ended();
+        }
+    }
+
+    fn call_ended(&self) {
+        if self.lost > 0 {
+            log::info!(
+                "GeoPort line: {} datagrams from the far end were lost on the call",
+                self.lost
+            );
         }
     }
 
     /// Takes what came in: audio from the far end goes in the inbox, the rest in `signals`
     fn poll(&mut self) {
-        let out = &mut self.signals;
         let mut buf = [0u8; 2048];
-        let Some(Some(sock)) = &self.socket else {
+        for net in [false, true] {
+            loop {
+                let sock = if net { &self.net } else { &self.socket };
+                let Some(Some(sock)) = sock else {
+                    break;
+                };
+                let Ok((n, from)) = sock.recv_from(&mut buf) else {
+                    break;
+                };
+                self.datagram(&buf[..n], from, net);
+            }
+        }
+    }
+
+    fn datagram(&mut self, msg: &[u8], from: SocketAddr, net: bool) {
+        if msg.len() < 5 || msg[..4] != MAGIC {
             return;
-        };
-        while let Ok((n, from)) = sock.recv_from(&mut buf) {
-            let msg = &buf[..n];
-            if n < 5 || msg[..4] != MAGIC {
-                continue;
+        }
+        let from_peer = self.peer == Some(from);
+        match msg[4] {
+            MSG_CALL if self.admits(from) => self.signals.push(Signal::Call(from, net)),
+            MSG_CALL => log::info!("GeoPort line: a call from {}, not in the phone book", from),
+            MSG_ACCEPT if self.expects(from, net) || from_peer => {
+                self.signals.push(Signal::Accept(from, net));
             }
-            match msg[4] {
-                MSG_CALL => out.push(Signal::Call(from)),
-                MSG_ACCEPT => out.push(Signal::Accept(from)),
-                MSG_HANGUP if self.peer == Some(from) => {
-                    self.peer = None;
-                    out.push(Signal::Hangup);
+            // A line that wasn't called: tell it to hang up
+            MSG_ACCEPT => self.send(from, net, MSG_HANGUP, &[]),
+            MSG_HANGUP if from_peer => {
+                self.peer = None;
+                self.call_ended();
+                self.signals.push(Signal::Hangup);
+            }
+            MSG_AUDIO if from_peer && msg.len() >= 9 => {
+                let seq = u32::from_le_bytes([msg[5], msg[6], msg[7], msg[8]]);
+                if let Some(next) = self.rx_seq {
+                    let ahead = seq.wrapping_sub(next);
+                    if ahead >= 1 << 31 {
+                        // Late, its place already filled
+                        return;
+                    }
+                    if ahead > 0 {
+                        // Lost on the way: the line goes on, silent where they were
+                        self.lost += u64::from(ahead);
+                        let fill = (ahead as usize * DATAGRAM_SAMPLES).min(LOST_FILL_MAX);
+                        self.inbox.extend(std::iter::repeat_n(0, fill));
+                    }
                 }
-                MSG_AUDIO if self.peer == Some(from) => {
-                    self.inbox.extend(
-                        msg[5..]
-                            .chunks_exact(2)
-                            .map(|b| i16::from_le_bytes([b[0], b[1]])),
+                self.rx_seq = Some(seq.wrapping_add(1));
+                self.inbox.extend(
+                    msg[9..]
+                        .chunks_exact(2)
+                        .map(|b| i16::from_le_bytes([b[0], b[1]])),
+                );
+                if self.inbox.len() > LINE_INBOX_MAX {
+                    log::warn!(
+                        "GeoPort line: {} samples from the far end dropped",
+                        self.inbox.len() - LINE_INBOX_MAX
                     );
-                    if self.inbox.len() > LINE_INBOX_MAX {
-                        log::warn!(
-                            "GeoPort line: {} samples from the far end dropped",
-                            self.inbox.len() - LINE_INBOX_MAX
-                        );
-                    }
-                    while self.inbox.len() > LINE_INBOX_MAX {
-                        self.inbox.pop_front();
-                    }
                 }
-                _ => (),
+                while self.inbox.len() > LINE_INBOX_MAX {
+                    self.inbox.pop_front();
+                }
             }
+            _ => (),
         }
     }
 
@@ -250,8 +528,14 @@ impl Exchange {
         };
         self.outbox.push(v);
         if self.outbox.len() >= DATAGRAM_SAMPLES {
-            let samples = std::mem::take(&mut self.outbox);
-            self.send(peer, MSG_AUDIO, &samples);
+            let mut payload = Vec::with_capacity(4 + 2 * DATAGRAM_SAMPLES);
+            payload.extend_from_slice(&self.tx_seq.to_le_bytes());
+            for v in self.outbox.drain(..) {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            self.tx_seq = self.tx_seq.wrapping_add(1);
+            let net = self.peer_net;
+            self.send(peer, net, MSG_AUDIO, &payload);
         }
     }
 
@@ -314,8 +598,14 @@ struct Line {
 
 impl Default for Line {
     fn default() -> Self {
+        Self::new(LineConfig::default())
+    }
+}
+
+impl Line {
+    fn new(config: LineConfig) -> Self {
         Self {
-            exchange: Exchange::default(),
+            exchange: Exchange::new(config),
             state: LineState::default(),
             t: 0,
             dtmf: Dtmf::default(),
@@ -372,7 +662,7 @@ impl Line {
     /// What came from the exchange, every datagram's worth of samples
     fn poll(&mut self) {
         // On the exchange from the first sample, to be called
-        self.exchange.socket();
+        self.exchange.open();
         if !(self.t as usize).is_multiple_of(DATAGRAM_SAMPLES) {
             return;
         }
@@ -380,20 +670,20 @@ impl Line {
         for sig in std::mem::take(&mut self.exchange.signals) {
             match (sig, self.state) {
                 // Answered when not on a call
-                (Signal::Call(from), LineState::DialTone | LineState::Silent) => {
+                (Signal::Call(from, net), LineState::DialTone | LineState::Silent) => {
                     log::info!("GeoPort line: a call from {}, put through", from);
-                    self.exchange.connect(from);
-                    self.exchange.send(from, MSG_ACCEPT, &[]);
+                    self.exchange.connect(from, net);
+                    self.exchange.send(from, net, MSG_ACCEPT, &[]);
                     self.state = LineState::Connected;
                 }
-                (Signal::Accept(from), LineState::Ringback) => {
+                (Signal::Accept(from, net), LineState::Ringback) => {
                     log::info!("GeoPort line: {} answered", from);
-                    self.exchange.connect(from);
+                    self.exchange.connect(from, net);
                     self.state = LineState::Connected;
                 }
                 // A second line answered too late
-                (Signal::Accept(from), _) if self.exchange.peer != Some(from) => {
-                    self.exchange.send(from, MSG_HANGUP, &[]);
+                (Signal::Accept(from, net), _) if self.exchange.peer != Some(from) => {
+                    self.exchange.send(from, net, MSG_HANGUP, &[]);
                 }
                 (Signal::Hangup, _) => {
                     log::info!("GeoPort line: the far end hung up");
@@ -414,7 +704,14 @@ impl Line {
             LineState::Dialling => {
                 // 3 s after the last digit, the far end rings
                 if self.dtmf.since_digit > 3 * LINE_RATE {
-                    log::info!("GeoPort line: dialled {}", self.dtmf.digits);
+                    match self.exchange.config.lookup(&self.dtmf.digits) {
+                        Some(e) => log::info!(
+                            "GeoPort line: dialled {}, calling {}",
+                            self.dtmf.digits,
+                            e.address
+                        ),
+                        None => log::info!("GeoPort line: dialled {}", self.dtmf.digits),
+                    }
                     self.state = LineState::Ringback;
                     self.t = 0;
                 }
@@ -424,7 +721,8 @@ impl Line {
             LineState::Ringback => {
                 let ring = self.t % (6 * LINE_RATE);
                 if ring == 1 {
-                    self.exchange.call();
+                    let dialled = self.dtmf.digits.clone();
+                    self.exchange.call(&dialled);
                 }
                 if ring < 2 * LINE_RATE {
                     Self::tone(self.t, 440.0, 480.0)
@@ -552,6 +850,20 @@ impl GeoPortAdapter {
 }
 
 impl GeoPortAdapter {
+    /// An adapter whose line reaches other computers as `config` says
+    pub fn with_line(config: LineConfig) -> Self {
+        Self {
+            line_config: config,
+            ..Self::default()
+        }
+    }
+
+    /// New settings for the line, see `Exchange::set_config()`
+    pub fn set_line_config(&mut self, config: LineConfig) {
+        self.line.exchange.set_config(config.clone());
+        self.line_config = config;
+    }
+
     /// DTR, the adapter's wake-up line
     pub fn dtr(&mut self, high: bool) {
         if high && !self.awake {
@@ -602,7 +914,7 @@ impl GeoPortAdapter {
             self.made_due = 0;
             self.rx_pending = 0;
             self.tx_pos = None;
-            self.line = Line::default();
+            self.line = Line::new(self.line_config.clone());
         }
     }
 
@@ -773,6 +1085,145 @@ mod tests {
             pause(i);
         }
         assert_eq!(b.state, LineState::Silent);
+    }
+
+    /// A number in the book reaches its line through the network socket, not the lines of the
+    /// exchange
+    #[test]
+    fn a_call_through_the_phone_book() {
+        let book = |number: &str, address: &str| PhoneBookEntry {
+            number: number.into(),
+            address: address.into(),
+        };
+        let mut a = Line::new(LineConfig {
+            listen_port: None,
+            book: vec![book("555-0199", "127.0.0.1:47395")],
+        });
+        let mut b = Line::new(LineConfig {
+            listen_port: Some(47_395),
+            book: vec![],
+        });
+        // A line of A's exchange, which must not be rung
+        let mut c = Line::default();
+        a.exchange.ports = 47_396..47_398;
+        c.exchange.ports = 47_396..47_398;
+        b.exchange.ports = 47_398..47_399;
+        b.next_clean();
+        c.next_clean();
+        a.state = LineState::Dialling;
+        a.dtmf.digits = "5550199".into();
+        a.dtmf.since_digit = 4 * LINE_RATE;
+        let pause = |i: u32| {
+            if (i as usize).is_multiple_of(DATAGRAM_SAMPLES) {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+        };
+        for i in 0..LINE_RATE {
+            a.next_clean();
+            b.next_clean();
+            c.next_clean();
+            pause(i);
+        }
+        assert_eq!(
+            (a.state, b.state, c.state),
+            (
+                LineState::Connected,
+                LineState::Connected,
+                LineState::DialTone
+            )
+        );
+        assert!(a.exchange.peer_net && b.exchange.peer_net);
+        let mut heard = 0;
+        for i in 0..LINE_RATE / 2 {
+            b.heard(-1000);
+            b.next_clean();
+            if a.next_clean() == -1000 {
+                heard += 1;
+            }
+            pause(i);
+        }
+        assert!(heard > 2000, "{heard}");
+        b.exchange.hang_up();
+        for i in 0..LINE_RATE / 10 {
+            a.next_clean();
+            pause(i);
+        }
+        assert_eq!(a.state, LineState::Silent);
+    }
+
+    /// Calls from other computers get through from the book's addresses only
+    #[test]
+    fn calls_from_the_book_only() {
+        let ex = Exchange::new(LineConfig {
+            listen_port: None,
+            book: vec![PhoneBookEntry {
+                number: "1".into(),
+                address: "192.0.2.7:47360".into(),
+            }],
+        });
+        // The book is looked up on a thread
+        for _ in 0..100 {
+            if !ex.resolved.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(ex.admits("192.0.2.7:5000".parse().unwrap()));
+        assert!(ex.admits("127.0.0.1:47361".parse().unwrap()));
+        assert!(!ex.admits("198.51.100.1:47360".parse().unwrap()));
+    }
+
+    /// Datagrams lost on the way leave silence in their place; one that comes late is dropped
+    #[test]
+    fn lost_datagrams_leave_silence() {
+        let peer: SocketAddr = "192.0.2.7:47360".parse().unwrap();
+        let mut ex = Exchange::default();
+        ex.connect(peer, true);
+        let audio = |seq: u32, v: i16| {
+            let mut msg = MAGIC.to_vec();
+            msg.push(MSG_AUDIO);
+            msg.extend_from_slice(&seq.to_le_bytes());
+            for _ in 0..DATAGRAM_SAMPLES {
+                msg.extend_from_slice(&v.to_le_bytes());
+            }
+            msg
+        };
+        ex.datagram(&audio(0, 5), peer, true);
+        ex.datagram(&audio(3, 7), peer, true);
+        ex.datagram(&audio(1, 6), peer, true);
+        assert_eq!(ex.lost, 2);
+        let got: Vec<i16> = ex.inbox.iter().copied().collect();
+        assert_eq!(got.len(), 4 * DATAGRAM_SAMPLES);
+        assert!(got[..DATAGRAM_SAMPLES].iter().all(|&v| v == 5));
+        assert!(
+            got[DATAGRAM_SAMPLES..3 * DATAGRAM_SAMPLES]
+                .iter()
+                .all(|&v| v == 0)
+        );
+        assert!(got[3 * DATAGRAM_SAMPLES..].iter().all(|&v| v == 7));
+        // Audio from anywhere else is no part of the call
+        ex.datagram(&audio(4, 9), "192.0.2.8:47360".parse().unwrap(), true);
+        assert_eq!(ex.inbox.len(), 4 * DATAGRAM_SAMPLES);
+    }
+
+    #[test]
+    fn phone_book_numbers_and_addresses() {
+        let config = LineConfig {
+            listen_port: None,
+            book: vec![PhoneBookEntry {
+                number: "(555) 012-34".into(),
+                address: "example.org:47360".into(),
+            }],
+        };
+        assert!(config.lookup("55501234").is_some());
+        assert!(config.lookup("5550123").is_none());
+        assert!(config.lookup("").is_none());
+        assert!(LineConfig::check_address("example.org:47360").is_ok());
+        assert!(LineConfig::check_address("192.0.2.7:1").is_ok());
+        assert!(LineConfig::check_address("example.org").is_err());
+        assert!(LineConfig::check_address(":47360").is_err());
+        assert!(LineConfig::check_address("example.org:0").is_err());
+        assert!(LineConfig::check_address("example.org:70000").is_err());
     }
 
     const FREQ: Ticks = 3_686_400;

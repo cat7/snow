@@ -1910,6 +1910,11 @@ impl Tickable for Emulator {
                             cpu.bus.quadra840av_mut().set_geoport(on);
                         }
                     }
+                    EmulatorCommand::SetGeoPortLine(config) => {
+                        if let EmulatorConfig::Quadra840AV(cpu) = &mut self.config {
+                            cpu.bus.quadra840av_mut().set_geoport_line(config);
+                        }
+                    }
                     EmulatorCommand::ReplaceAudioProvider(audio_provider) => {
                         self.set_audio_provider(audio_provider)?;
                     }

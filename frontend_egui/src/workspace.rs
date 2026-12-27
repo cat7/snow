@@ -340,6 +340,9 @@ pub struct Workspace {
     /// A GeoPort Telecom Adapter on the modem port (Quadra 840AV)
     pub geoport: bool,
 
+    /// How the GeoPort adapter's phone line reaches Snows on other computers
+    pub geoport_line: snow_core::mac::geoport::LineConfig,
+
     /// The Apple IIe joystick bindings; None to use those of the settings
     #[serde(deserialize_with = "deserialize_bindings_lenient")]
     pub iie_joystick_bindings: Option<JoyBindings>,
@@ -427,6 +430,7 @@ impl Default for Workspace {
             ethernet_link_type: Lenient::Read(EthernetLinkType::default()),
             serial_bridges: [None, None],
             geoport: false,
+            geoport_line: Default::default(),
             iie_joystick_bindings: None,
             nat_network: None,
             #[cfg(feature = "afp_server")]
