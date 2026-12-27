@@ -188,6 +188,9 @@ pub struct EmulatorStatus {
     /// Size of the RAM
     pub ram_size: usize,
     pub effective_speed: f64,
+    /// The modem port's program streams the line of the GeoPort adapter: unplugged now, the
+    /// adapter would leave the GeoPort software in the middle of its stream
+    pub geoport_in_use: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

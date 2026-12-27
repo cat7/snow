@@ -905,6 +905,12 @@ impl Emulator {
                 speed: self.config.speed(),
                 ram_size: self.config.ram_size(),
                 effective_speed: self.config.effective_speed(),
+                geoport_in_use: match &self.config {
+                    EmulatorConfig::Quadra840AV(cpu) => {
+                        cpu.bus.quadra840av().scc.geoport_streaming()
+                    }
+                    _ => false,
+                },
             })))?;
         self.devices_update()?;
 

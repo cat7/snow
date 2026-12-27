@@ -1071,13 +1071,26 @@ impl SnowGui {
                     |ui| {
                         ui.set_min_width(Self::SUBMENU_WIDTH);
                         ui.checkbox(&mut self.workspace.terminal_open[0], "Terminal");
+                        // Pulled out while a program streams its line, the adapter leaves the
+                        // GeoPort software stuck in its stream, and the Mac may crash
+                        let in_use = self.workspace.geoport && self.emu.geoport_in_use();
                         if self.emu.get_model() == Some(MacModel::Quadra840AV)
                             && ui
-                                .checkbox(&mut self.workspace.geoport, "GeoPort Telecom Adapter")
+                                .add_enabled(
+                                    !in_use,
+                                    egui::Checkbox::new(
+                                        &mut self.workspace.geoport,
+                                        "GeoPort Telecom Adapter",
+                                    ),
+                                )
                                 .on_hover_text(
                                     "An adapter for Apple's GeoPort software (Express Modem). \
                                      Its phone line calls the Snows on this computer, and those \
                                      in its phone book on others.",
+                                )
+                                .on_disabled_hover_text(
+                                    "The modem port is in use: quit the program that uses the \
+                                     modem before unplugging the adapter.",
                                 )
                                 .changed()
                         {

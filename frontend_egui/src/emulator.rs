@@ -1269,6 +1269,12 @@ impl EmulatorState {
         Some(status.model)
     }
 
+    /// Whether a program streams the GeoPort adapter's line: unplugging it now would leave the
+    /// GeoPort software in the middle of its stream
+    pub fn geoport_in_use(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.geoport_in_use)
+    }
+
     /// Returns true if the emulated CPU has a (paged) memory management unit
     pub fn has_pmmu(&self) -> bool {
         self.status.as_ref().is_some_and(|s| s.has_pmmu)
