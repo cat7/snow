@@ -87,8 +87,9 @@ impl GeoPortLineDialog {
                 ui.checkbox(&mut self.listen, "Take calls on UDP port")
                     .on_hover_text(
                         "Calls from other computers come in on this port, from the phone \
-                         book's addresses only. Forward it to this computer on your router; \
-                         the computer that calls needs no port open.",
+                         book's addresses only. Snow asks your router to forward it to this \
+                         computer (UPnP); if the router doesn't, forward it yourself. The \
+                         computer that calls needs no port open.",
                     );
                 ui.add_enabled(
                     self.listen,
@@ -105,6 +106,26 @@ impl GeoPortLineDialog {
                     .weak(),
                 ),
             );
+            if self.listen {
+                use snow_core::mac::upnp::RouterStatus;
+                let text = match snow_core::mac::upnp::status() {
+                    RouterStatus::Off => "Router: the port is forwarded once these settings \
+                                          apply."
+                        .to_string(),
+                    RouterStatus::Searching => {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                        "Router: asking it to forward the port...".to_string()
+                    }
+                    RouterStatus::Forwarded(Some(a)) => {
+                        format!("Router: forwards the port here; your public address is {a}.")
+                    }
+                    RouterStatus::Forwarded(None) => "Router: forwards the port here.".to_string(),
+                    RouterStatus::Failed(e) => {
+                        format!("Router: no automatic forward ({e}); forward the port yourself.")
+                    }
+                };
+                ui.label(text);
+            }
 
             ui.add_space(6.0);
             ui.strong("Phone book");

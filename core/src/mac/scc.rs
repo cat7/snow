@@ -1093,6 +1093,9 @@ impl Scc {
     pub fn set_geoport(&mut self, on: bool) {
         if on != self.geoport.is_some() {
             self.geoport = on.then(|| GeoPortAdapter::with_line(self.geoport_line.clone()));
+            if !on {
+                super::upnp::want(None);
+            }
         }
     }
 

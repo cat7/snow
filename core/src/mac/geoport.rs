@@ -47,6 +47,11 @@ impl LineConfig {
     /// The ports of the exchange on this computer, which a listen port must keep out of
     pub const EXCHANGE_PORTS: std::ops::Range<u16> = EXCHANGE_PORTS;
 
+    /// The listen port the router is asked to forward: none in the exchange's range
+    pub fn forwarded_port(&self) -> Option<u16> {
+        self.listen_port.filter(|p| !EXCHANGE_PORTS.contains(p))
+    }
+
     /// What of a number a modem dials: its digits, *, # and A to D
     pub fn dialled(number: &str) -> String {
         number
@@ -1006,6 +1011,7 @@ impl GeoPortAdapter {
 impl GeoPortAdapter {
     /// An adapter whose line reaches other computers as `config` says
     pub fn with_line(config: LineConfig) -> Self {
+        super::upnp::want(config.forwarded_port());
         Self {
             line_config: config,
             ..Self::default()
@@ -1014,6 +1020,7 @@ impl GeoPortAdapter {
 
     /// New settings for the line, see `Exchange::set_config()`
     pub fn set_line_config(&mut self, config: LineConfig) {
+        super::upnp::want(config.forwarded_port());
         self.line.exchange.set_config(config.clone());
         self.line_config = config;
     }
