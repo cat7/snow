@@ -48,6 +48,9 @@ Snow emulates. It is always there: you don't attach it. It is in the menu as 'De
 the same link choices as the DaynaPORT. The guest uses it as the Quadra's built-in Ethernet, with Apple's networking
 software.
 
+The Quadra 840AV has an AMD MACE on its logic board instead. Snow emulates it the same way: it is also under
+'Devices' -> 'Built-in Ethernet'.
+
 ## Ethernet cards
 
 An Ethernet card is chosen in the Load ROM dialog, with the emulated Mac, and stays in its slot as long as the

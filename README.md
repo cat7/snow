@@ -40,7 +40,9 @@ Currently supported hardware:
 * Macintosh Display Card 8-24 with various monitor types (models with NuBus)
 * Macintosh II "Toby" Display Card with various monitor types (models with NuBus)
 * DaynaPORT SCSI/Link Ethernet adapter
-* Built-in Ethernet of the Quadra 700 and 800 (DP83932 SONIC)
+* Built-in Ethernet of the Quadra 700 and 800 (DP83932 SONIC) and of the Quadra 840AV (AMD MACE)
+* Quadra 840AV: AT&T DSP3210, sound input from the host's microphone, video input from colour bars or the
+  host's camera, and the GeoPort Telecom Adapter with a phone line between Snows (see the Quadra 840AV guide)
 * Apple Ethernet NB Twisted-Pair Card (models with NuBus)
 * Apple Ethernet LC Card and LC Twisted-Pair Card (LC family PDS slot)
 * DaynaPORT E/si30 (SE/30 PDS)

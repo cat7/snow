@@ -1,11 +1,49 @@
-# GeoPort: modem and telephone on the Quadra 840AV
+# The Quadra 840AV: sound, video and telephone
+
+The Quadra 840AV was Apple's audio-visual Mac: it records sound, takes in video, and its AT&T DSP3210 signal processor
+works as a modem and a telephone through Apple's GeoPort Telecom Adapter. Snow emulates all of these. This guide
+shows how to use them.
+
+To start the Quadra 840AV, load its ROM as described in [Starting a system](../manual/starting.md).
+
+## Sound input
+
+The Mac records from your computer's default sound input, usually its microphone.
+
+1. Tick **Machine → Sound input from host microphone**. The first time, your operating system may ask whether Snow
+   may use the microphone. Allow it.
+2. On the Mac, choose the built-in sound input in the Sound control panel (Monitors & Sound in later Mac OS
+   versions). Record with any program that records sound, for example SimpleSound, or add an alert sound in the
+   Sound control panel.
+
+With the option off, the Mac records silence. While the Mac records, Snow runs at real speed, whatever the speed
+setting, so the recording keeps its pitch.
+
+## Video input
+
+The 840AV's video input shows a picture in a window on the Mac's screen, and can capture stills and movies. Choose
+the picture under **Machine → Video input**:
+
+- **None**: nothing is plugged in. The Mac finds no signal.
+- **Colour bars**: a test picture, colour bars with a white block moving across.
+- **Camera**: your computer's camera. It's only listed when Snow finds one. Your operating system may ask whether
+  Snow may use the camera. The camera only runs while the Mac shows or captures video.
+
+On the Mac, open Apple Video Player to see the picture.
+
+## Built-in Ethernet
+
+The 840AV has Ethernet on its logic board, an AMD MACE chip, which Snow emulates. It's in the menu as
+**Devices → Built-in Ethernet**, with the link choices described in [Ethernet](../manual/network/ethernet.md).
+
+## GeoPort: modem and telephone
 
 The Quadra 840AV's modem port takes Apple's GeoPort Telecom Adapter: a small pod that connects the Mac to a phone line,
 while the Mac's DSP does the modem's work. Snow emulates the adapter and gives it a phone line. Snows call each other on
 it: on the same computer, or across a network or the internet. On that line you can use a terminal program to connect
 two Macs by modem, or make phone calls with Apple Phone, through your computer's microphone and speakers.
 
-## What you need
+### What you need
 
 - A Quadra 840AV in Snow, with Mac OS and Apple's GeoPort software installed: the GeoPort Telecom Adapter extension
   and the Express Modem control panel. For phone calls you also need Apple Telecom 3.0 with Apple Phone.
@@ -13,7 +51,7 @@ two Macs by modem, or make phone calls with Apple Phone, through your computer's
 - For calls between computers: an IPv4 network between them. For calls over the internet, a router that forwards a
   UDP port to the computer that takes the calls (see below).
 
-## Connecting the adapter
+### Connecting the adapter
 
 1. Start the Quadra 840AV.
 2. Tick **Ports → Channel A (modem) → GeoPort Telecom Adapter**.
@@ -22,7 +60,7 @@ two Macs by modem, or make phone calls with Apple Phone, through your computer's
 You can't take the adapter away while a program uses the modem. Quit the program first. Mac software doesn't cope with
 an adapter that disappears in the middle of a call.
 
-## Calling another Snow on the same computer
+### Calling another Snow on the same computer
 
 You don't need to set anything up. Start two Snows, connect the adapter in both, and dial any number that isn't in the
 phone book. Every other Snow on the computer with an adapter rings.
@@ -34,7 +72,7 @@ In a terminal program:
 2. In the Snow that calls, type `ATDT1234567`. Use tone dialling (`ATDT`), not pulse dialling.
 3. The modems negotiate. When both show `CONNECT`, whatever you type appears on the other side.
 
-## Calling a Snow on another computer
+### Calling a Snow on another computer
 
 Open **Ports → Channel A (modem) → GeoPort phone line...**. You set two things there:
 
@@ -59,7 +97,7 @@ A dials `ATDT5550100`, and B rings.
 Two Snows on the same computer can't take calls on the same port. Give each its own port. Ports 47360 to 47375 belong
 to Snow's exchange for the Snows on one computer and can't be used as a listen port.
 
-## Over the internet
+### Over the internet
 
 The computer that takes calls must be reachable from the internet on its UDP port. The computer that calls needs no
 port opened.
@@ -77,7 +115,7 @@ you can't take calls from the internet, but you can still call out to others.
 A call uses about 0.45 Mbit/s in each direction. Snow sends each piece of sound three times, so occasional lost
 packets don't break a modem connection.
 
-## Phone calls with Apple Phone
+### Phone calls with Apple Phone
 
 1. Tick **Machine → Sound input from host microphone**, so the Mac hears your microphone. The Mac's sound plays on
    your computer's speakers as usual.
@@ -87,7 +125,7 @@ packets don't break a modem connection.
 
 A headset helps: with speakers and an open microphone, the other side hears its own voice back.
 
-## Troubleshooting
+### Troubleshooting
 
 - **Nothing rings on the other computer**: the caller isn't in its phone book. Snow logs
   `a call from …, not in the phone book`. Also check that the number you dial matches a phone book entry exactly.

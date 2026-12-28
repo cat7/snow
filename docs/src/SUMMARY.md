@@ -41,4 +41,4 @@
 
 - [Converting volume disk images](./guides/volume.md)
 - [Tap bridge network setups](./guides/tapbridgesetups.md)
-- [GeoPort: modem and telephone on the Quadra 840AV](./guides/geoport.md)
+- [The Quadra 840AV: sound, video and telephone](./guides/quadra840av.md)
