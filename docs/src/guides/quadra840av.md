@@ -6,6 +6,11 @@ shows how to use them.
 
 To start the Quadra 840AV, load its ROM as described in [Starting a system](../manual/starting.md).
 
+<div class="warning">
+Everything in this guide has only been tested with Mac OS 8.1. Other Mac OS versions may work, but haven't been
+tried.
+</div>
+
 ## Sound input
 
 The Mac records from your computer's default sound input, usually its microphone.
@@ -47,6 +52,7 @@ two Macs by modem, or make phone calls with Apple Phone, through your computer's
 
 - A Quadra 840AV in Snow, with Mac OS and Apple's GeoPort software installed: the GeoPort Telecom Adapter extension
   and the Express Modem control panel. For phone calls you also need Apple Telecom 3.0 with Apple Phone.
+  The Apple Telecom 3.0 we used wouldn't install at all until a 68k version of the GeoPort Extension was in place.
 - A program to use the modem with, for example ZTerm, or any other program that works with the modem port.
 - For calls between computers: an IPv4 network between them. For calls over the internet, a router that forwards a
   UDP port to the computer that takes the calls (see below).
