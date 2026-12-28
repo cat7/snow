@@ -95,6 +95,16 @@ impl GeoPortLineDialog {
                     egui::DragValue::new(&mut self.listen_port).range(1024..=65535),
                 );
             });
+            ui.add_enabled(
+                self.listen,
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Only computers in the phone book get through: to be called, add an \
+                     entry with the caller's address (any number; its port doesn't matter).",
+                    )
+                    .weak(),
+                ),
+            );
 
             ui.add_space(6.0);
             ui.strong("Phone book");
