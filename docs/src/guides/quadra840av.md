@@ -78,12 +78,18 @@ Open **Ports → Channel A (modem) → GeoPort phone line...**. You set two thin
 
 - **Take calls on UDP port**: the port on which calls from other computers come in (47380 by default). Leave it off
   in a Snow that only calls out.
-- **Phone book**: numbers, each with the address of a Snow on another computer, as `host:port`. The host is an IP
-  address or a name, for example `192.168.1.20:47380` or `myhome.example.net:47380`. Dialling a number in the book
-  calls that Snow.
+- **Phone book**: one entry for each Snow on another computer. Each entry needs two things:
+  - **Number**: a telephone number that you make up, for example `5550100`. It's the number you dial on the Mac to
+    call that Snow, so it isn't anyone's real telephone number. It must contain digits; spaces and dashes are
+    ignored, so `555-0100` and `5550100` are the same number. Each number can be in the book only once.
+  - **Address**: where that Snow takes calls, as `host:port`. The host is an IP address or a name, for example
+    `192.168.1.20:47380` or `myhome.example.net:47380`.
+
+  Dialling a number in the book calls the Snow at its address.
 
 The phone book also decides who may call you. A Snow only takes calls from computers that are in its phone book.
-To be called, add an entry with the caller's address. The number doesn't matter, and neither does the port.
+To be called, add an entry with the caller's address. It needs a number too, but any made-up number will do, as
+you won't dial it; the port in its address doesn't matter either.
 
 Example, with Snow A on a computer at 192.168.1.10 calling Snow B at 192.168.1.20:
 
