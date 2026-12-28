@@ -52,7 +52,8 @@ two Macs by modem, or make phone calls with Apple Phone, through your computer's
 
 - A Quadra 840AV in Snow, with Mac OS and Apple's GeoPort software installed: the GeoPort Telecom Adapter extension
   and the Express Modem control panel. For phone calls you also need Apple Telecom 3.0 with Apple Phone.
-  The Apple Telecom 3.0 we used wouldn't install at all until a 68k version of the GeoPort Extension was in place.
+  The Apple Telecom 3.0 we used wouldn't install at all until a 68k version of the GeoPort Extension was in place;
+  we used version 3.0.3 (Telecom Software v3.0.3).
 - A program to use the modem with, for example ZTerm, or any other program that works with the modem port.
 - For calls between computers: an IPv4 network between them. For calls over the internet, a router that forwards a
   UDP port to the computer that takes the calls (see below).
