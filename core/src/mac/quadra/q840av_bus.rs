@@ -1132,6 +1132,7 @@ impl Tickable for Quadra840AvBus {
             // The GeoPort adapter's samples run on the Mac's sound clock
             self.scc.geoport_frame();
             self.psc.set_line_open(self.scc.geoport_streaming());
+            self.psc.set_line_behind(self.scc.geoport_behind());
         }
         #[cfg(feature = "ethernet")]
         {

@@ -1128,6 +1128,11 @@ impl Scc {
         self.geoport.as_ref().is_some_and(|pod| pod.streaming())
     }
 
+    /// Whether the GeoPort line's far end is ahead of this emulation
+    pub fn geoport_behind(&self) -> bool {
+        self.geoport.as_ref().is_some_and(|pod| pod.behind())
+    }
+
     /// Whether the GeoPort adapter's clock lets channel A send another byte
     pub fn geoport_take_tx_credit(&mut self) -> bool {
         self.geoport

@@ -209,6 +209,10 @@ const LINE_DELAY: usize = 960;
 /// The most the inbox holds, 0.5 s
 const LINE_INBOX_MAX: usize = 4000;
 
+/// Samples past the delay the inbox may hold before this end counts as behind the far end,
+/// 20 ms: then it runs as fast as it can until it has caught up
+const LINE_SLACK: usize = 160;
+
 /// The UDP ports on 127.0.0.1 the lines listen on, each taking the first one free: a line that
 /// has dialled a number not in its phone book calls the others, and the first that isn't on a
 /// call answers. So any such number reaches another emulator on this computer whose modem is
@@ -284,6 +288,13 @@ impl Default for Exchange {
 }
 
 impl Exchange {
+    /// Whether this end has fallen behind the far end: more of its samples wait than the
+    /// delay. A far end that cannot wait, such as an emulator on the host's clock, would
+    /// otherwise run out of this end's samples, and the inbox overflow.
+    fn behind(&self) -> bool {
+        self.primed && self.peer.is_some() && self.inbox.len() > LINE_DELAY + LINE_SLACK
+    }
+
     fn new(config: LineConfig) -> Self {
         Self {
             ports: EXCHANGE_PORTS,
@@ -1058,6 +1069,11 @@ impl GeoPortAdapter {
     /// Whether the stream of the phone line runs
     pub fn streaming(&self) -> bool {
         self.stream.is_some()
+    }
+
+    /// Whether the emulation has fallen behind the far end of a call and must catch up
+    pub fn behind(&self) -> bool {
+        self.stream.is_some() && self.line.exchange.behind()
     }
 
     /// The receiver came on: the stream goes on from the start of a frame

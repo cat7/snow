@@ -202,6 +202,9 @@ pub struct Psc {
     /// A phone line is open on the GeoPort adapter: the far end runs in real time
     #[serde(skip)]
     line_open: bool,
+    /// The phone line's far end is ahead: the sound output doesn't hold the emulation back
+    #[serde(skip)]
+    line_behind: bool,
     /// The last output sample
     #[serde(skip)]
     last_out: [i16; 2],
@@ -243,6 +246,7 @@ impl Psc {
             out: AudioPath::default(),
             pace: SoundPace::Always,
             line_open: false,
+            line_behind: false,
             last_out: [0; 2],
             out_src: Default::default(),
             out_clock: 0,
@@ -320,15 +324,17 @@ impl Psc {
                 let samples = self.out_sample(ram);
                 // Recording from the host, or a phone line to another emulator, holds the
                 // emulation to its real time too
-                let play = self.input.live()
-                    || self.line_open
-                    || match self.pace {
-                        SoundPace::Always => true,
-                        SoundPace::WhenSounding => {
-                            !self.out.is_silent() || samples != self.last_out
-                        }
-                        SoundPace::Never => false,
-                    };
+                // ...except while it catches up with the far end of the phone line
+                let play = !self.line_behind
+                    && (self.input.live()
+                        || self.line_open
+                        || match self.pace {
+                            SoundPace::Always => true,
+                            SoundPace::WhenSounding => {
+                                !self.out.is_silent() || samples != self.last_out
+                            }
+                            SoundPace::Never => false,
+                        });
                 self.last_out = samples;
                 if play {
                     // A full sink only means the host plays behind
@@ -431,6 +437,11 @@ impl Psc {
     /// Whether a phone line is open on the GeoPort adapter
     pub fn set_line_open(&mut self, open: bool) {
         self.line_open = open;
+    }
+
+    /// Whether the far end of the phone line is ahead of this emulation
+    pub fn set_line_behind(&mut self, behind: bool) {
+        self.line_behind = behind;
     }
 
     pub fn set_speed(&mut self, speed: EmulatorSpeed) {
